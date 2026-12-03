@@ -61,7 +61,7 @@ func getRelevantFields(repo string, run *github.WorkflowRun) []string {
 	return result
 }
 
-func getRecentWorkflowRuns(owner string, repo string) []*github.WorkflowRun {
+func getRecentWorkflowRuns(owner string, repo string) ([]*github.WorkflowRun, error) {
 	window_start := time.Now().Add(time.Duration(-12) * time.Hour).Format(time.RFC3339)
 	opt := &github.ListWorkflowRunsOptions{
 		ListOptions: github.ListOptions{PerPage: 200},
@@ -77,7 +77,7 @@ func getRecentWorkflowRuns(owner string, repo string) []*github.WorkflowRun {
 			continue
 		} else if err != nil {
 			log.Printf("ListRepositoryWorkflowRuns error for repo %s/%s: %s", owner, repo, err.Error())
-			return runs
+			return nil, err
 		}
 
 		runs = append(runs, resp.WorkflowRuns...)
@@ -87,7 +87,7 @@ func getRecentWorkflowRuns(owner string, repo string) []*github.WorkflowRun {
 		opt.Page = rr.NextPage
 	}
 
-	return runs
+	return runs, nil
 }
 
 func getRunUsage(owner string, repo string, runId int64) *github.WorkflowRunUsage {
@@ -107,10 +107,17 @@ func getRunUsage(owner string, repo string, runId int64) *github.WorkflowRunUsag
 
 // getWorkflowRunsFromGithub - return informations and status about a workflow
 func getWorkflowRunsFromGithub() {
+	var prev map[string][]string
 	for {
+		var samples []gaugeSample
+		ok := true
 		for _, repo := range repositories {
 			r := strings.Split(repo, "/")
-			runs := getRecentWorkflowRuns(r[0], r[1])
+			runs, err := getRecentWorkflowRuns(r[0], r[1])
+			if err != nil {
+				ok = false
+				break
+			}
 
 			for _, run := range runs {
 				var s float64 = 0
@@ -125,12 +132,13 @@ func getWorkflowRunsFromGithub() {
 					s = 4
 				}
 
-				fields := getRelevantFields(repo, run)
-				workflowRunStatusGauge.WithLabelValues(fields...).Set(s)
+				samples = append(samples, gaugeSample{getRelevantFields(repo, run), s})
 			}
+		}
+		if ok {
+			prev = replaceSeries(workflowRunStatusGauge, prev, samples)
 		}
 
 		time.Sleep(time.Duration(config.Github.Refresh) * time.Second)
-		workflowRunStatusGauge.Reset()
 	}
 }
