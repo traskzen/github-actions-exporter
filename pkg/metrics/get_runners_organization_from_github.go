@@ -23,7 +23,7 @@ var (
 	)
 )
 
-func getAllOrgRunners(orga string) []*github.Runner {
+func getAllOrgRunners(orga string) ([]*github.Runner, error) {
 	var runners []*github.Runner
 	opt := &github.ListOptions{PerPage: 200}
 
@@ -35,7 +35,7 @@ func getAllOrgRunners(orga string) []*github.Runner {
 			continue
 		} else if err != nil {
 			log.Printf("ListOrganizationRunners error for org %s: %s", orga, err.Error())
-			return runners
+			return nil, err
 		}
 
 		runners = append(runners, resp.Runners...)
@@ -44,7 +44,7 @@ func getAllOrgRunners(orga string) []*github.Runner {
 		}
 		opt.Page = rr.NextPage
 	}
-	return runners
+	return runners, nil
 }
 
 func runnerLabelsToString(runner *github.Runner) string {
@@ -72,16 +72,28 @@ func runnerStatusToCode(runner *github.Runner) float64 {
 
 // getRunnersOrganizationFromGithub - return information about runners and their status for an organization
 func getRunnersOrganizationFromGithub() {
+	var prev map[string][]string
 	for {
+		var samples []gaugeSample
+		ok := true
 		for _, orga := range config.Github.Organizations.Value() {
-			runners := getAllOrgRunners(orga)
+			runners, err := getAllOrgRunners(orga)
+			if err != nil {
+				ok = false
+				break
+			}
 			for _, runner := range runners {
 				labels_str := runnerLabelsToString(runner)
-				runnersOrganizationGauge.WithLabelValues(orga, *runner.OS, *runner.Name, strconv.FormatInt(runner.GetID(), 10), labels_str).Set(runnerStatusToCode(runner))
+				samples = append(samples, gaugeSample{
+					[]string{orga, *runner.OS, *runner.Name, strconv.FormatInt(runner.GetID(), 10), labels_str},
+					runnerStatusToCode(runner),
+				})
 			}
+		}
+		if ok {
+			prev = replaceSeries(runnersOrganizationGauge, prev, samples)
 		}
 
 		time.Sleep(time.Duration(config.Github.Refresh) * time.Second)
-		runnersOrganizationGauge.Reset()
 	}
 }
